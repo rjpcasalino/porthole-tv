@@ -5,6 +5,7 @@ local visible = true
 local show_signal = false
 local hide_timer = nil
 local signal_text = ""
+local ov = mp.create_osd_overlay("ass-events")
 
 local buttons = {
     { label = "CH -",   action = "prev" },
@@ -47,7 +48,6 @@ end
 function render()
     local w, h = mp.get_osd_size()
     if not w or w == 0 then return end
-    local ov = mp.create_osd_overlay("ass-events")
     ov.res_x = w
     ov.res_y = h
     local lines = {}
