@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>porthole-tv</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  body { background: #0b0d10; color: #f4f4f5; font-family: system-ui, -apple-system, sans-serif; padding-bottom: 84px; }
+  header { position: sticky; top: 0; z-index: 10; background: #14171d; border-bottom: 1px solid #27272a; padding: 10px 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .tabs { display: flex; gap: 8px; flex: 1; }
+  .tab { flex: 1; min-height: 48px; border: 1px solid #2e3440; background: #1c2028; color: #d4d4d8; border-radius: 8px; font-size: 16px; font-weight: 600; cursor: pointer; }
+  .tab.active { background: #2563eb; border-color: #3b82f6; color: #fff; }
+  #search { min-height: 48px; padding: 0 14px; border-radius: 8px; border: 1px solid #2e3440; background: #0f1217; color: #fff; font-size: 16px; width: 210px; }
+  main { padding: 14px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+  .card { background: #161920; border: 1px solid #272b36; border-radius: 10px; padding: 14px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; min-height: 82px; transition: background 0.12s; }
+  .card:active { background: #2563eb; }
+  .ch-no { font-size: 13px; font-weight: 700; color: #60a5fa; }
+  .title { font-size: 17px; font-weight: 600; line-height: 1.25; }
+  .sub { font-size: 13px; color: #a1a1aa; }
+  .poster { width: 100%; aspect-ratio: 2/3; object-fit: cover; border-radius: 6px; background: #222630; margin-bottom: 6px; }
+  .back-btn { margin-bottom: 12px; min-height: 48px; padding: 0 18px; border-radius: 8px; border: 1px solid #3f3f46; background: #1f242d; color: #fff; font-size: 16px; font-weight: 600; cursor: pointer; }
+  .player-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #14171d; border-top: 1px solid #27272a; padding: 10px 14px; display: none; align-items: center; gap: 10px; z-index: 20; }
+  .player-bar.show { display: flex; }
+  .now-label { flex: 1; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ctrl { min-height: 48px; min-width: 56px; padding: 0 14px; border-radius: 8px; border: 1px solid #3f3f46; background: #272b36; color: #fff; font-size: 16px; font-weight: 600; cursor: pointer; }
+  .ctrl.stop { background: #dc2626; border-color: #ef4444; }
+  .empty { color: #a1a1aa; font-size: 16px; padding: 24px; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <div class="tabs">
+    <button class="tab active" data-tab="ota">OTA TV</button>
+    <button class="tab" data-tab="iptv">Internet / Drone TV</button>
+    <button class="tab" data-tab="movies">Movies</button>
+    <button class="tab" data-tab="shows">TV Shows</button>
+  </div>
+  <input id="search" type="search" placeholder="Filter...">
+</header>
+<main id="content"><div class="empty">Loading...</div></main>
+<div id="playerBar" class="player-bar">
+  <div id="nowLabel" class="now-label">Idle</div>
+  <button class="ctrl" onclick="ctrl('seek_back')">-15s</button>
+  <button class="ctrl" onclick="ctrl('pause')">Play/Pause</button>
+  <button class="ctrl" onclick="ctrl('seek_fwd')">+15s</button>
+  <button class="ctrl" onclick="ctrl('vol_down')">Vol-</button>
+  <button class="ctrl" onclick="ctrl('vol_up')">Vol+</button>
+  <button class="ctrl stop" onclick="ctrl('stop')">Stop</button>
+</div>
+<script>
+let currentTab = 'ota';
+let cache = {};
+
+async function loadTab(tab) {
+  currentTab = tab;
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.getElementById('search').value = '';
+  const el = document.getElementById('content');
+  el.innerHTML = '<div class="empty">Loading...</div>';
+  try {
+    const r = await fetch('/api/' + tab);
+    const data = await r.json();
+    cache[tab] = data || [];
+    render();
+  } catch (e) {
+    el.innerHTML = '<div class="empty">Error loading ' + tab + '</div>';
+  }
+}
+
+function render() {
+  const q = document.getElementById('search').value.trim().toLowerCase();
+  const items = (cache[currentTab] || []).filter(it => {
+    const text = ((it.number || it.channel_no || '') + ' ' + (it.name || '') + ' ' + (it.now_title || it.subtitle || '')).toLowerCase();
+    return !q || text.includes(q);
+  });
+  const el = document.getElementById('content');
+  if (!items.length) { el.innerHTML = '<div class="empty">No items found</div>'; return; }
+  const grid = document.createElement('div');
+  grid.className = 'grid';
+  for (const it of items) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    if (currentTab === 'ota') {
+      card.innerHTML = `<div class="ch-no">${it.number || ''}</div><div class="title">${esc(it.name)}</div><div class="sub">${esc(it.now_title || '')}</div>`;
+      card.onclick = () => play(it.stream_url, `${it.number} ${it.name}`);
+    } else if (currentTab === 'iptv') {
+      card.innerHTML = `<div class="ch-no">${it.channel_no || 'IPTV'}</div><div class="title">${esc(it.name)}</div><div class="sub">${esc(it.subtitle || '')}</div>`;
+      card.onclick = () => play(it.stream_url, it.name);
+    } else if (currentTab === 'movies') {
+      card.innerHTML = `${it.image_url ? `<img class="poster" loading="lazy" src="${it.image_url}">` : ''}<div class="title">${esc(it.name)}</div><div class="sub">${it.year || ''}</div>`;
+      card.onclick = () => play(it.stream_url, it.name);
+    } else if (currentTab === 'shows') {
+      card.innerHTML = `${it.image_url ? `<img class="poster" loading="lazy" src="${it.image_url}">` : ''}<div class="title">${esc(it.name)}</div><div class="sub">${it.year || ''}</div>`;
+      card.onclick = () => loadEpisodes(it.id, it.name);
+    }
+    grid.appendChild(card);
+  }
+  el.innerHTML = '';
+  el.appendChild(grid);
+}
+
+async function loadEpisodes(seriesId, seriesName) {
+  const el = document.getElementById('content');
+  el.innerHTML = '<div class="empty">Loading episodes...</div>';
+  const r = await fetch('/api/episodes?seriesId=' + encodeURIComponent(seriesId));
+  const eps = await r.json();
+  el.innerHTML = '';
+  const back = document.createElement('button');
+  back.className = 'back-btn';
+  back.textContent = '← Back to TV Shows (' + seriesName + ')';
+  back.onclick = () => render();
+  el.appendChild(back);
+  const grid = document.createElement('div');
+  grid.className = 'grid';
+  for (const ep of eps) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `<div class="title">${esc(ep.name)}</div>`;
+    card.onclick = () => play(ep.stream_url, seriesName + ' ' + ep.name);
+    grid.appendChild(card);
+  }
+  el.appendChild(grid);
+}
+
+async function play(url, title) {
+  await fetch('/api/play', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url, title}) });
+  pollStatus();
+}
+
+async function ctrl(action) {
+  await fetch('/api/control', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action}) });
+  pollStatus();
+}
+
+async function pollStatus() {
+  try {
+    const r = await fetch('/api/status');
+    const s = await r.json();
+    const bar = document.getElementById('playerBar');
+    bar.classList.toggle('show', !!s.playing);
+    document.getElementById('nowLabel').textContent = s.playing ? ('Playing: ' + s.title) : 'Idle';
+  } catch (_) {}
+}
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+document.querySelectorAll('.tab').forEach(b => b.onclick = () => loadTab(b.dataset.tab));
+document.getElementById('search').addEventListener('input', render);
+loadTab('ota');
+setInterval(pollStatus, 3000);
+</script>
+</body>
+</html>
