@@ -7,13 +7,50 @@ local hide_timer = nil
 local signal_text = ""
 local ov = mp.create_osd_overlay("ass-events")
 
-local buttons = {
+local buttons_live = {
     { label = "CH -",   action = "prev" },
     { label = "CH +",   action = "next" },
     { label = "Signal", action = "signal" },
     { label = "Pause",  action = "pause" },
     { label = "Guide",  action = "stop" },
 }
+
+local buttons_vod = {
+    { label = "<< 30s", action = "seek_back_30" },
+    { label = "< 10s",  action = "seek_back_10" },
+    { label = "Pause",  action = "pause" },
+    { label = "10s >",  action = "seek_fwd_10" },
+    { label = "30s >>", action = "seek_fwd_30" },
+    { label = "Guide",  action = "stop" },
+}
+
+local function is_live_stream()
+    local path = mp.get_property("path", "") or ""
+    if path:find(":9981/", 1, true) or path:find("%.m3u8") or path:find(":34400/", 1, true) then
+        return true
+    end
+    local dur = mp.get_property_number("duration", 0) or 0
+    return dur <= 0
+end
+
+local function active_buttons()
+    if is_live_stream() then
+        return buttons_live
+    end
+    return buttons_vod
+end
+
+local function fmt_time(sec)
+    if not sec or sec < 0 then sec = 0 end
+    local s = math.floor(sec + 0.5)
+    local h = math.floor(s / 3600)
+    local m = math.floor((s % 3600) / 60)
+    local rem = s % 60
+    if h > 0 then
+        return string.format("%d:%02d:%02d", h, m, rem)
+    end
+    return string.format("%d:%02d", m, rem)
+end
 
 local function post_api(path)
     mp.command_native_async({
@@ -64,13 +101,55 @@ function render()
         local y0 = h - bar_h - 14
         local margin = 16
         local gap = 12
-        local btn_w = math.floor((w - margin * 2 - gap * (#buttons - 1)) / #buttons)
+        local live = is_live_stream()
+        local btns = active_buttons()
+        local paused = mp.get_property_bool("pause", false)
 
-        for i, b in ipairs(buttons) do
+        if not live then
+            local dur = mp.get_property_number("duration", 0) or 0
+            local pos = mp.get_property_number("time-pos", 0) or 0
+            if dur > 0 then
+                local seek_h = 30
+                local seek_y0 = y0 - seek_h - 12
+                local track_w = w - margin * 2
+                local pct = math.max(0, math.min(1, pos / dur))
+                local fill_w = math.max(12, math.floor(track_w * pct))
+
+                local track_ass = assdraw.ass_new()
+                track_ass:draw_start()
+                track_ass:round_rect_cw(margin, seek_y0, margin + track_w, seek_y0 + seek_h, 8)
+                track_ass:draw_stop()
+                table.insert(lines, string.format(
+                    "{\\an7\\pos(0,0)\\p1\\1c&H28241C&\\1a&H30&\\bord2\\3c&H52525B&}%s",
+                    track_ass.text
+                ))
+
+                local fill_ass = assdraw.ass_new()
+                fill_ass:draw_start()
+                fill_ass:round_rect_cw(margin, seek_y0, margin + fill_w, seek_y0 + seek_h, 8)
+                fill_ass:draw_stop()
+                table.insert(lines, string.format(
+                    "{\\an7\\pos(0,0)\\p1\\1c&H367C2B&\\1a&H18&\\bord0}%s",
+                    fill_ass.text
+                ))
+
+                table.insert(lines, string.format(
+                    "{\\an5\\pos(%d,%d)\\fs20\\b1\\c&HFFFFFF&\\bord1\\3c&H000000&}%s / %s",
+                    math.floor(w / 2), seek_y0 + math.floor(seek_h / 2),
+                    fmt_time(pos), fmt_time(dur)
+                ))
+            end
+        end
+
+        local btn_w = math.floor((w - margin * 2 - gap * (#btns - 1)) / #btns)
+
+        for i, b in ipairs(btns) do
             local x0 = margin + (i - 1) * (btn_w + gap)
             local bg = "28241C"
             if b.action == "stop" then bg = "2626DC" end
             if b.action == "signal" and show_signal then bg = "367C2B" end
+            local label = b.label
+            if b.action == "pause" and paused then label = "Play" end
             local ass = assdraw.ass_new()
             ass:draw_start()
             ass:round_rect_cw(x0, y0, x0 + btn_w, y0 + bar_h, 10)
@@ -80,8 +159,8 @@ function render()
                 bg, ass.text
             ))
             table.insert(lines, string.format(
-                "{\\an5\\pos(%d,%d)\\fs26\\b1\\c&HFFFFFF&\\bord0}%s",
-                x0 + math.floor(btn_w / 2), y0 + math.floor(bar_h / 2), b.label
+                "{\\an5\\pos(%d,%d)\\fs24\\b1\\c&HFFFFFF&\\bord0}%s",
+                x0 + math.floor(btn_w / 2), y0 + math.floor(bar_h / 2), label
             ))
         end
     end
@@ -103,18 +182,40 @@ mp.add_forced_key_binding("MBTN_LEFT", "porthole-touch", function()
     local w, h = mp.get_osd_size()
     local bar_h = 74
     local y0 = h - bar_h - 14
+    local margin = 16
+
+    if visible and not is_live_stream() then
+        local dur = mp.get_property_number("duration", 0) or 0
+        local seek_h = 30
+        local seek_y0 = y0 - seek_h - 12
+        if dur > 0 and my >= seek_y0 - 8 and my <= seek_y0 + seek_h + 8 and mx >= margin and mx <= w - margin then
+            local pct = math.max(0, math.min(1, (mx - margin) / (w - margin * 2)))
+            mp.commandv("seek", pct * 100, "absolute-percent")
+            reset_hide()
+            render()
+            return
+        end
+    end
 
     if visible and my >= y0 and my <= y0 + bar_h then
-        local margin = 16
         local gap = 12
-        local btn_w = math.floor((w - margin * 2 - gap * (#buttons - 1)) / #buttons)
-        for i, b in ipairs(buttons) do
+        local btns = active_buttons()
+        local btn_w = math.floor((w - margin * 2 - gap * (#btns - 1)) / #btns)
+        for i, b in ipairs(btns) do
             local x0 = margin + (i - 1) * (btn_w + gap)
             if mx >= x0 and mx <= x0 + btn_w then
                 if b.action == "prev" then
                     post_api("/api/channel/prev")
                 elseif b.action == "next" then
                     post_api("/api/channel/next")
+                elseif b.action == "seek_back_30" then
+                    mp.commandv("seek", -30, "relative")
+                elseif b.action == "seek_back_10" then
+                    mp.commandv("seek", -10, "relative")
+                elseif b.action == "seek_fwd_10" then
+                    mp.commandv("seek", 10, "relative")
+                elseif b.action == "seek_fwd_30" then
+                    mp.commandv("seek", 30, "relative")
                 elseif b.action == "signal" then
                     show_signal = not show_signal
                     if show_signal then fetch_signal() else render() end
@@ -125,6 +226,7 @@ mp.add_forced_key_binding("MBTN_LEFT", "porthole-touch", function()
                     mp.command("quit")
                 end
                 reset_hide()
+                render()
                 return
             end
         end
@@ -138,5 +240,12 @@ end)
 mp.add_periodic_timer(2, fetch_signal)
 mp.observe_property("osd-width", "number", render)
 mp.observe_property("osd-height", "number", render)
+mp.observe_property("duration", "number", render)
+mp.observe_property("pause", "bool", render)
+mp.observe_property("time-pos", "number", function()
+    if visible and not is_live_stream() then
+        render()
+    end
+end)
 reset_hide()
 render()
