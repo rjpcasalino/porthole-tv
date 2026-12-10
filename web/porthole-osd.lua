@@ -131,8 +131,7 @@ local function poll_status()
     }, function(ok, res)
         if ok and res and res.stdout then
             local s = res.stdout
-            local act = s:match('"active":(true|false)')
-            rec_active = (act == "true")
+            rec_active = (s:find('"active":true', 1, true) ~= nil)
             if rec_active then
                 local sz = s:match('"human_size":"([^"]+)"') or "0 B"
                 local el = tonumber(s:match('"elapsed_sec":(%d+)')) or 0
