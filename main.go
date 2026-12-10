@@ -28,6 +28,8 @@ var webFS embed.FS
 type Config struct {
 	Listen         string `json:"listen"`
 	TvheadendURL   string `json:"tvheadend_url"`
+	TvheadendUser  string `json:"tvheadend_user"`
+	TvheadendPass  string `json:"tvheadend_pass"`
 	JellyfinURL    string `json:"jellyfin_url"`
 	JellyfinToken  string `json:"jellyfin_token"`
 	JellyfinUserID string `json:"jellyfin_user_id"`
@@ -85,9 +87,14 @@ func (p *Player) Play(streamURL, title string) error {
 	defer p.mu.Unlock()
 
 	_ = os.Remove(p.cfg.MpvSocket)
+	osdPath := "/tmp/porthole-osd.lua"
+	if luaBytes, err := webFS.ReadFile("web/porthole-osd.lua"); err == nil {
+		_ = os.WriteFile(osdPath, luaBytes, 0644)
+	}
 	args := []string{
 		"--no-border",
-		"--osc=yes",
+		"--osc=no",
+		"--script=" + osdPath,
 		"--profile=fast",
 		"--vo=gpu",
 		"--hwdec=drm-copy,v4l2m2m-copy,auto-copy",
@@ -126,6 +133,9 @@ func (p *Player) Play(streamURL, title string) error {
 			p.playing = false
 			p.title = ""
 			p.url = ""
+			if p.cfg.SwayWorkspace != "" {
+				_ = exec.Command("swaymsg", "workspace number 1").Run()
+			}
 		}
 		p.mu.Unlock()
 	}(cmd)
@@ -554,6 +564,95 @@ func main() {
 
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, player.Status())
+	})
+
+	mux.HandleFunc("/api/control/stop", func(w http.ResponseWriter, r *http.Request) {
+		player.Stop()
+		if cfg.SwayWorkspace != "" {
+			_ = exec.Command("swaymsg", "workspace number 1").Run()
+		}
+		writeJSON(w, player.Status())
+	})
+
+	stepChannel := func(delta int) (map[string]any, error) {
+		ota, err := fetchOTA(cfg.TvheadendURL)
+		if err != nil || len(ota) == 0 {
+			return nil, fmt.Errorf("no OTA channels")
+		}
+		curURL := player.Status()["url"].(string)
+		idx := 0
+		for i, c := range ota {
+			if c.StreamURL == curURL {
+				idx = (i + delta + len(ota)) % len(ota)
+				break
+			}
+		}
+		ch := ota[idx]
+		if err := player.Play(ch.StreamURL, ch.Number+" "+ch.Name); err != nil {
+			return nil, err
+		}
+		return player.Status(), nil
+	}
+
+	mux.HandleFunc("/api/channel/next", func(w http.ResponseWriter, r *http.Request) {
+		st, err := stepChannel(1)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		writeJSON(w, st)
+	})
+
+	mux.HandleFunc("/api/channel/prev", func(w http.ResponseWriter, r *http.Request) {
+		st, err := stepChannel(-1)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		writeJSON(w, st)
+	})
+
+	mux.HandleFunc("/api/signal", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.TvheadendUser == "" || cfg.TvheadendPass == "" {
+			writeJSON(w, map[string]any{})
+			return
+		}
+		out, err := exec.Command("curl", "-s", "--digest", "-u", cfg.TvheadendUser+":"+cfg.TvheadendPass, cfg.TvheadendURL+"/api/status/inputs").Output()
+		if err != nil {
+			writeJSON(w, map[string]any{})
+			return
+		}
+		var res struct {
+			Entries []struct {
+				Input       string  `json:"input"`
+				Subs        int     `json:"subs"`
+				Signal      float64 `json:"signal"`
+				SignalScale int     `json:"signal_scale"`
+				SNR         float64 `json:"snr"`
+				SNRScale    int     `json:"snr_scale"`
+			} `json:"entries"`
+		}
+		if json.Unmarshal(out, &res) == nil {
+			for _, e := range res.Entries {
+				if e.Subs > 0 {
+					sigPct := e.Signal
+					if e.SignalScale == 1 {
+						sigPct = e.Signal * 100.0 / 65535.0
+					}
+					snrDB := e.SNR
+					if e.SNRScale == 2 {
+						snrDB = e.SNR / 1000.0
+					}
+					writeJSON(w, map[string]any{
+						"tuner":      e.Input,
+						"signal_pct": fmt.Sprintf("%.0f", sigPct),
+						"snr_db":     fmt.Sprintf("%.1f", snrDB),
+					})
+					return
+				}
+			}
+		}
+		writeJSON(w, map[string]any{})
 	})
 
 	sub, _ := fs.Sub(webFS, "web")
