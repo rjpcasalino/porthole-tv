@@ -14,11 +14,13 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -26,16 +28,18 @@ import (
 var webFS embed.FS
 
 type Config struct {
-	Listen         string `json:"listen"`
-	TvheadendURL   string `json:"tvheadend_url"`
-	TvheadendUser  string `json:"tvheadend_user"`
-	TvheadendPass  string `json:"tvheadend_pass"`
-	JellyfinURL    string `json:"jellyfin_url"`
-	JellyfinToken  string `json:"jellyfin_token"`
-	JellyfinUserID string `json:"jellyfin_user_id"`
-	MpvBin         string `json:"mpv_bin"`
-	MpvSocket      string `json:"mpv_socket"`
-	SwayWorkspace  string `json:"sway_workspace"`
+	Listen            string `json:"listen"`
+	TvheadendURL      string `json:"tvheadend_url"`
+	TvheadendUser     string `json:"tvheadend_user"`
+	TvheadendPass     string `json:"tvheadend_pass"`
+	JellyfinURL       string `json:"jellyfin_url"`
+	JellyfinToken     string `json:"jellyfin_token"`
+	JellyfinUserID    string `json:"jellyfin_user_id"`
+	MpvBin            string `json:"mpv_bin"`
+	MpvSocket         string `json:"mpv_socket"`
+	SwayWorkspace     string `json:"sway_workspace"`
+	RecordingsDir     string `json:"recordings_dir"`
+	BuffleheadRecDest string `json:"bufflehead_rec_dest"`
 }
 
 type OTAChannel struct {
@@ -58,18 +62,65 @@ type MediaItem struct {
 	ChannelNo string `json:"channel_no,omitempty"`
 }
 
+const minFreeBytes uint64 = 2 << 30 // 2 GB safety floor
+
 type Player struct {
-	mu      sync.Mutex
-	cmd     *exec.Cmd
-	title   string
-	url     string
-	cfg     Config
-	playing bool
+	mu         sync.Mutex
+	cmd        *exec.Cmd
+	title      string
+	url        string
+	cfg        Config
+	playing    bool
+	recActive  bool
+	recPath    string
+	recFile    string
+	recDir     string
+	recStarted time.Time
+	recStopCh  chan struct{}
+}
+
+func humanBytes(b uint64) string {
+	switch {
+	case b >= 1<<30:
+		return fmt.Sprintf("%.2f GB", float64(b)/float64(1<<30))
+	case b >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(b)/float64(1<<20))
+	case b >= 1<<10:
+		return fmt.Sprintf("%.0f KB", float64(b)/float64(1<<10))
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
+}
+
+func freeBytes(dir string) uint64 {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0
+	}
+	return st.Bavail * uint64(st.Bsize)
+}
+
+var reSafeName = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+
+func (p *Player) clearRecLocked() {
+	if p.recStopCh != nil {
+		close(p.recStopCh)
+		p.recStopCh = nil
+	}
+	p.recActive = false
+	p.recPath = ""
+	p.recFile = ""
+	p.recDir = ""
+	p.recStarted = time.Time{}
 }
 
 func (p *Player) Stop() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.recActive {
+		_ = p.sendIPCLocked(`{"command":["set_property","stream-record",""]}`)
+		p.clearRecLocked()
+	}
 	if p.cmd != nil && p.cmd.Process != nil {
 		_ = p.sendIPCLocked(`{"command":["quit"]}`)
 		time.Sleep(150 * time.Millisecond)
@@ -134,6 +185,7 @@ func (p *Player) Play(streamURL, title string) error {
 		_ = c.Wait()
 		p.mu.Lock()
 		if p.cmd == c {
+			p.clearRecLocked()
 			p.cmd = nil
 			p.playing = false
 			p.title = ""
@@ -185,13 +237,134 @@ func (p *Player) Control(action string) error {
 	}
 }
 
+func (p *Player) StartRecord(dir string) (map[string]any, error) {
+	p.mu.Lock()
+	if !p.playing || p.cmd == nil {
+		p.mu.Unlock()
+		return nil, fmt.Errorf("nothing is currently playing")
+	}
+	if p.recActive {
+		p.mu.Unlock()
+		return p.Status(), nil
+	}
+	targetDir := strings.TrimSpace(dir)
+	if targetDir == "" {
+		targetDir = p.cfg.RecordingsDir
+	}
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		p.mu.Unlock()
+		return nil, fmt.Errorf("mkdir %s: %w", targetDir, err)
+	}
+	if free := freeBytes(targetDir); free > 0 && free < minFreeBytes {
+		p.mu.Unlock()
+		return nil, fmt.Errorf("low disk space (%s free, need at least 2 GB)", humanBytes(free))
+	}
+
+	safe := strings.Trim(reSafeName.ReplaceAllString(p.title, "_"), "._-")
+	if safe == "" {
+		safe = "stream"
+	}
+	if len(safe) > 48 {
+		safe = safe[:48]
+	}
+	ext := ".mkv"
+	if strings.Contains(p.url, ":9981/") || strings.Contains(p.url, ".m3u8") || strings.Contains(p.url, ":34400/") {
+		ext = ".ts"
+	}
+	fname := fmt.Sprintf("%s_%s%s", time.Now().Format("2006-01-02_15-04-05"), safe, ext)
+	fullPath := filepath.Join(targetDir, fname)
+
+	cmdBytes, _ := json.Marshal(map[string]any{
+		"command": []any{"set_property", "stream-record", fullPath},
+	})
+	if err := p.sendIPCLocked(string(cmdBytes)); err != nil {
+		p.mu.Unlock()
+		return nil, fmt.Errorf("mpv ipc: %w", err)
+	}
+	p.recActive = true
+	p.recPath = fullPath
+	p.recFile = fname
+	p.recDir = targetDir
+	p.recStarted = time.Now()
+	stopCh := make(chan struct{})
+	p.recStopCh = stopCh
+	p.mu.Unlock()
+
+	// Low-disk safety watchdog: auto-stop if free space drops below 2 GB
+	go func(watchDir string, ch chan struct{}) {
+		tk := time.NewTicker(5 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ch:
+				return
+			case <-tk.C:
+				if free := freeBytes(watchDir); free > 0 && free < minFreeBytes {
+					log.Printf("low disk space (%s free) in %s, auto-stopping recording", humanBytes(free), watchDir)
+					p.StopRecord()
+					p.mu.Lock()
+					_ = p.sendIPCLocked(`{"command":["show-text","Recording stopped: low disk space (<2 GB free)",4000]}`)
+					p.mu.Unlock()
+					return
+				}
+			}
+		}
+	}(targetDir, stopCh)
+
+	return p.Status(), nil
+}
+
+func (p *Player) StopRecord() map[string]any {
+	p.mu.Lock()
+	if p.recActive {
+		_ = p.sendIPCLocked(`{"command":["set_property","stream-record",""]}`)
+		p.clearRecLocked()
+	}
+	p.mu.Unlock()
+	return p.Status()
+}
+
+func (p *Player) ToggleRecord(dir string) (map[string]any, error) {
+	p.mu.Lock()
+	active := p.recActive
+	p.mu.Unlock()
+	if active {
+		return p.StopRecord(), nil
+	}
+	return p.StartRecord(dir)
+}
+
 func (p *Player) Status() map[string]any {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	recDir := p.recDir
+	if recDir == "" {
+		recDir = p.cfg.RecordingsDir
+	}
+	free := freeBytes(recDir)
+	var recBytes uint64
+	var elapsed int64
+	if p.recActive && p.recPath != "" {
+		if fi, err := os.Stat(p.recPath); err == nil {
+			recBytes = uint64(fi.Size())
+		}
+		elapsed = int64(time.Since(p.recStarted).Seconds())
+	}
 	return map[string]any{
 		"playing": p.playing,
 		"title":   p.title,
 		"url":     p.url,
+		"recording": map[string]any{
+			"active":          p.recActive,
+			"file":            p.recFile,
+			"dir":             recDir,
+			"bytes":           recBytes,
+			"human_size":      humanBytes(recBytes),
+			"elapsed_sec":     elapsed,
+			"free_bytes":      free,
+			"free_human":      humanBytes(free),
+			"bufflehead_dest": p.cfg.BuffleheadRecDest,
+		},
 	}
 }
 
@@ -199,12 +372,14 @@ var httpClient = &http.Client{Timeout: 8 * time.Second}
 
 func loadConfig(path string) Config {
 	cfg := Config{
-		Listen:        "127.0.0.1:8097",
-		TvheadendURL:  "http://192.168.12.92:9981",
-		JellyfinURL:   "http://192.168.12.122:8096",
-		MpvBin:        "mpv",
-		MpvSocket:     "/tmp/porthole-tv-mpv.sock",
-		SwayWorkspace: "2",
+		Listen:            "127.0.0.1:8097",
+		TvheadendURL:      "http://192.168.12.92:9981",
+		JellyfinURL:       "http://192.168.12.122:8096",
+		MpvBin:            "mpv",
+		MpvSocket:         "/tmp/porthole-tv-mpv.sock",
+		SwayWorkspace:     "2",
+		RecordingsDir:     "/mnt/usb/recordings",
+		BuffleheadRecDest: "bufflehead:/mnt/mybook/media/Recordings/",
 	}
 	if data, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(data, &cfg)
@@ -645,6 +820,146 @@ func main() {
 		writeJSON(w, st)
 	})
 
+	mux.HandleFunc("/api/record/start", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Dir string `json:"dir"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		st, err := player.StartRecord(body.Dir)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		writeJSON(w, st)
+	})
+
+	mux.HandleFunc("/api/record/stop", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, player.StopRecord())
+	})
+
+	mux.HandleFunc("/api/record/toggle", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Dir string `json:"dir"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		st, err := player.ToggleRecord(body.Dir)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		writeJSON(w, st)
+	})
+
+	mux.HandleFunc("/api/recordings", func(w http.ResponseWriter, r *http.Request) {
+		dir := strings.TrimSpace(r.URL.Query().Get("dir"))
+		if dir == "" {
+			dir = cfg.RecordingsDir
+		}
+		_ = os.MkdirAll(dir, 0755)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			writeJSON(w, map[string]any{"dir": dir, "free_human": humanBytes(freeBytes(dir)), "bufflehead_dest": cfg.BuffleheadRecDest, "items": []any{}})
+			return
+		}
+		type recItem struct {
+			Name      string `json:"name"`
+			Path      string `json:"path"`
+			Bytes     uint64 `json:"bytes"`
+			HumanSize string `json:"human_size"`
+			ModTime   string `json:"mod_time"`
+			modUnix   int64
+		}
+		var items []recItem
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			fi, err := e.Info()
+			if err != nil {
+				continue
+			}
+			items = append(items, recItem{
+				Name:      e.Name(),
+				Path:      filepath.Join(dir, e.Name()),
+				Bytes:     uint64(fi.Size()),
+				HumanSize: humanBytes(uint64(fi.Size())),
+				ModTime:   fi.ModTime().Format("2006-01-02 15:04"),
+				modUnix:   fi.ModTime().Unix(),
+			})
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].modUnix > items[j].modUnix })
+		writeJSON(w, map[string]any{
+			"dir":             dir,
+			"free_bytes":      freeBytes(dir),
+			"free_human":      humanBytes(freeBytes(dir)),
+			"bufflehead_dest": cfg.BuffleheadRecDest,
+			"items":           items,
+		})
+	})
+
+	mux.HandleFunc("/api/recordings/send", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "POST required", 405)
+			return
+		}
+		var body struct {
+			File string `json:"file"`
+			Dir  string `json:"dir"`
+			Dest string `json:"dest"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.File == "" {
+			http.Error(w, "invalid body", 400)
+			return
+		}
+		dir := strings.TrimSpace(body.Dir)
+		if dir == "" {
+			dir = cfg.RecordingsDir
+		}
+		dest := strings.TrimSpace(body.Dest)
+		if dest == "" {
+			dest = cfg.BuffleheadRecDest
+		}
+		src := filepath.Join(dir, filepath.Base(body.File))
+		if _, err := os.Stat(src); err != nil {
+			http.Error(w, "file not found", 404)
+			return
+		}
+		go func(srcPath, dst string) {
+			if idx := strings.Index(dst, ":"); idx > 0 {
+				host := dst[:idx]
+				remoteDir := dst[idx+1:]
+				_ = exec.Command("ssh", "-o", "BatchMode=yes", host, "mkdir -p "+remoteDir).Run()
+			}
+			if out, err := exec.Command("scp", "-o", "BatchMode=yes", srcPath, dst).CombinedOutput(); err != nil {
+				log.Printf("scp %s -> %s failed: %v (%s)", srcPath, dst, err, strings.TrimSpace(string(out)))
+			} else {
+				log.Printf("scp %s -> %s complete", srcPath, dst)
+			}
+		}(src, dest)
+		writeJSON(w, map[string]any{"status": "copying", "src": src, "dest": dest})
+	})
+
+	mux.HandleFunc("/api/recordings/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "DELETE" {
+			http.Error(w, "DELETE required", 405)
+			return
+		}
+		name := filepath.Base(strings.TrimPrefix(r.URL.Path, "/api/recordings/"))
+		if name == "" || name == "." || name == "/" {
+			http.Error(w, "invalid filename", 400)
+			return
+		}
+		dir := strings.TrimSpace(r.URL.Query().Get("dir"))
+		if dir == "" {
+			dir = cfg.RecordingsDir
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			http.Error(w, err.Error(), 404)
+			return
+		}
+		writeJSON(w, map[string]any{"deleted": name})
+	})
+
 	mux.HandleFunc("/api/signal", func(w http.ResponseWriter, r *http.Request) {
 		if cfg.TvheadendUser == "" || cfg.TvheadendPass == "" {
 			writeJSON(w, map[string]any{})
@@ -663,23 +978,29 @@ func main() {
 				SignalScale int     `json:"signal_scale"`
 				SNR         float64 `json:"snr"`
 				SNRScale    int     `json:"snr_scale"`
+				TE          int     `json:"te"`
+				CC          int     `json:"cc"`
 			} `json:"entries"`
 		}
 		if json.Unmarshal(out, &res) == nil {
 			for _, e := range res.Entries {
 				if e.Subs > 0 {
-					sigPct := e.Signal
+					sigStr := fmt.Sprintf("%.0f%%", e.Signal)
 					if e.SignalScale == 1 {
-						sigPct = e.Signal * 100.0 / 65535.0
+						sigStr = fmt.Sprintf("%.0f%%", e.Signal*100.0/65535.0)
+					} else if e.SignalScale == 2 {
+						sigStr = fmt.Sprintf("%.1f dBm", e.Signal/1000.0)
 					}
 					snrDB := e.SNR
 					if e.SNRScale == 2 {
 						snrDB = e.SNR / 1000.0
 					}
 					writeJSON(w, map[string]any{
-						"tuner":      e.Input,
-						"signal_pct": fmt.Sprintf("%.0f", sigPct),
-						"snr_db":     fmt.Sprintf("%.1f", snrDB),
+						"tuner":  e.Input,
+						"signal": sigStr,
+						"snr_db": fmt.Sprintf("%.1f", snrDB),
+						"te":     e.TE,
+						"cc":     e.CC,
 					})
 					return
 				}

@@ -36,15 +36,18 @@
     <button class="tab" data-tab="iptv">Internet / Drone TV</button>
     <button class="tab" data-tab="movies">Movies</button>
     <button class="tab" data-tab="shows">TV Shows</button>
+    <button class="tab" data-tab="recordings">Recordings</button>
   </div>
   <input id="search" type="search" placeholder="Filter...">
 </header>
 <main id="content"><div class="empty">Loading...</div></main>
 <div id="playerBar" class="player-bar">
   <div id="nowLabel" class="now-label">Idle</div>
+  <div id="recBadge" style="color:#f87171;font-weight:700;font-size:13px;display:none"></div>
   <button class="ctrl" onclick="ctrl('seek_back')">-15s</button>
   <button class="ctrl" onclick="ctrl('pause')">Play/Pause</button>
   <button class="ctrl" onclick="ctrl('seek_fwd')">+15s</button>
+  <button class="ctrl" id="recBtn" onclick="toggleRec()">Rec</button>
   <button class="ctrl" onclick="ctrl('cc')">CC</button>
   <button class="ctrl" onclick="ctrl('vol_down')">Vol-</button>
   <button class="ctrl" onclick="ctrl('vol_up')">Vol+</button>
@@ -53,6 +56,13 @@
 <script>
 let currentTab = 'ota';
 let cache = {};
+let recMeta = { dir: localStorage.getItem('recDir') || '/mnt/usb/recordings', free_human: '', bufflehead_dest: 'bufflehead:/mnt/mybook/media/Recordings/' };
+
+function fmtTime(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return (h > 0 ? h + ':' + String(m).padStart(2,'0') : m) + ':' + String(s).padStart(2,'0');
+}
 
 async function loadTab(tab) {
   currentTab = tab;
@@ -61,9 +71,17 @@ async function loadTab(tab) {
   const el = document.getElementById('content');
   el.innerHTML = '<div class="empty">Loading...</div>';
   try {
-    const r = await fetch('/api/' + tab);
+    const url = tab === 'recordings' ? ('/api/recordings?dir=' + encodeURIComponent(recMeta.dir)) : ('/api/' + tab);
+    const r = await fetch(url);
     const data = await r.json();
-    cache[tab] = data || [];
+    if (tab === 'recordings') {
+      recMeta.dir = data.dir || recMeta.dir;
+      recMeta.free_human = data.free_human || '';
+      recMeta.bufflehead_dest = data.bufflehead_dest || recMeta.bufflehead_dest;
+      cache[tab] = data.items || [];
+    } else {
+      cache[tab] = data || [];
+    }
     render();
   } catch (e) {
     el.innerHTML = '<div class="empty">Error loading ' + tab + '</div>';
@@ -77,7 +95,28 @@ function render() {
     return !q || text.includes(q);
   });
   const el = document.getElementById('content');
-  if (!items.length) { el.innerHTML = '<div class="empty">No items found</div>'; return; }
+  el.innerHTML = '';
+
+  if (currentTab === 'recordings') {
+    const bar = document.createElement('div');
+    bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;padding:10px;background:#18181b;border-radius:10px;border:1px solid #27272a;font-size:13px;';
+    bar.innerHTML = `
+      <span>Save to:</span>
+      <input id="recDirInput" value="${esc(recMeta.dir)}" style="background:#09090b;color:#fff;border:1px solid #3f3f46;border-radius:6px;padding:6px 8px;min-width:220px">
+      <button class="ctrl" onclick="setRecDir('/mnt/usb/recordings')">Local USB</button>
+      <button class="ctrl" onclick="setRecDir(document.getElementById('recDirInput').value)">Apply</button>
+      <span style="color:#86efac;margin-left:auto">${esc(recMeta.free_human)} free</span>
+    `;
+    el.appendChild(bar);
+  }
+
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = currentTab === 'recordings' ? 'No recordings saved yet' : 'No items found';
+    el.appendChild(empty);
+    return;
+  }
   const grid = document.createElement('div');
   grid.className = 'grid';
   for (const it of items) {
@@ -95,11 +134,49 @@ function render() {
     } else if (currentTab === 'shows') {
       card.innerHTML = `${it.image_url ? `<img class="poster" loading="lazy" src="${it.image_url}">` : ''}<div class="title">${esc(it.name)}</div><div class="sub">${it.year || ''}</div>`;
       card.onclick = () => loadEpisodes(it.id, it.name);
+    } else if (currentTab === 'recordings') {
+      card.innerHTML = `
+        <div class="ch-no">${esc(it.human_size)}</div>
+        <div class="title" style="word-break:break-all">${esc(it.name)}</div>
+        <div class="sub">${esc(it.mod_time)}</div>
+        <div style="display:flex;gap:6px;margin-top:8px">
+          <button class="ctrl" style="flex:1" onclick="event.stopPropagation();play('${esc(it.path)}','${esc(it.name)}')">Play</button>
+          <button class="ctrl" onclick="event.stopPropagation();sendRec('${esc(it.name)}')">→ Bufflehead</button>
+          <button class="ctrl stop" onclick="event.stopPropagation();delRec('${esc(it.name)}')">Del</button>
+        </div>
+      `;
+      card.onclick = () => play(it.path, it.name);
     }
     grid.appendChild(card);
   }
-  el.innerHTML = '';
   el.appendChild(grid);
+}
+
+function setRecDir(dir) {
+  recMeta.dir = (dir || '/mnt/usb/recordings').trim();
+  localStorage.setItem('recDir', recMeta.dir);
+  loadTab('recordings');
+}
+
+async function toggleRec() {
+  const r = await fetch('/api/record/toggle', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({dir: recMeta.dir}) });
+  if (!r.ok) alert(await r.text());
+  pollStatus();
+}
+
+async function sendRec(name) {
+  const dest = prompt('Copy to (SCP destination):', recMeta.bufflehead_dest);
+  if (!dest) return;
+  recMeta.bufflehead_dest = dest;
+  const r = await fetch('/api/recordings/send', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({file: name, dir: recMeta.dir, dest}) });
+  if (r.ok) alert('Copying ' + name + ' to ' + dest + ' in background.');
+  else alert('Copy failed: ' + await r.text());
+}
+
+async function delRec(name) {
+  if (!confirm('Delete recording ' + name + '?')) return;
+  await fetch('/api/recordings/' + encodeURIComponent(name) + '?dir=' + encodeURIComponent(recMeta.dir), { method: 'DELETE' });
+  loadTab('recordings');
 }
 
 async function loadEpisodes(seriesId, seriesName) {
@@ -142,6 +219,19 @@ async function pollStatus() {
     const bar = document.getElementById('playerBar');
     bar.classList.toggle('show', !!s.playing);
     document.getElementById('nowLabel').textContent = s.playing ? ('Playing: ' + s.title) : 'Idle';
+    const rec = s.recording || {};
+    const badge = document.getElementById('recBadge');
+    const btn = document.getElementById('recBtn');
+    if (rec.active) {
+      badge.style.display = 'block';
+      badge.textContent = '● REC ' + fmtTime(rec.elapsed_sec) + ' • ' + rec.human_size;
+      btn.textContent = 'Stop Rec';
+      btn.classList.add('stop');
+    } else {
+      badge.style.display = 'none';
+      btn.textContent = 'Rec';
+      btn.classList.remove('stop');
+    }
   } catch (_) {}
 }
 
@@ -152,7 +242,7 @@ function esc(s) {
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => loadTab(b.dataset.tab));
 document.getElementById('search').addEventListener('input', render);
 loadTab('ota');
-setInterval(pollStatus, 3000);
+setInterval(pollStatus, 1500);
 </script>
 </body>
 </html>
