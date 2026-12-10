@@ -796,7 +796,11 @@ func main() {
 			}
 		}
 		ch := ota[idx]
-		if err := player.Play(ch.StreamURL, ch.Number+" "+ch.Name); err != nil {
+		title := ch.Number + " " + ch.Name
+		if ch.NowTitle != "" {
+			title += " — " + ch.NowTitle
+		}
+		if err := player.Play(ch.StreamURL, title); err != nil {
 			return nil, err
 		}
 		return player.Status(), nil

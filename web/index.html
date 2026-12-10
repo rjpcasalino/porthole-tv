@@ -124,10 +124,12 @@ function render() {
     card.className = 'card';
     if (currentTab === 'ota') {
       card.innerHTML = `<div class="ch-no">${it.number || ''}</div><div class="title">${esc(it.name)}</div><div class="sub">${esc(it.now_title || '')}</div>`;
-      card.onclick = () => play(it.stream_url, `${it.number} ${it.name}`);
+      const t = it.now_title ? `${it.number} ${it.name} — ${it.now_title}` : `${it.number} ${it.name}`;
+      card.onclick = () => play(it.stream_url, t);
     } else if (currentTab === 'iptv') {
       card.innerHTML = `<div class="ch-no">${it.channel_no || 'IPTV'}</div><div class="title">${esc(it.name)}</div><div class="sub">${esc(it.subtitle || '')}</div>`;
-      card.onclick = () => play(it.stream_url, it.name);
+      const t = it.subtitle ? `${it.name} — ${it.subtitle}` : it.name;
+      card.onclick = () => play(it.stream_url, t);
     } else if (currentTab === 'movies') {
       card.innerHTML = `${it.image_url ? `<img class="poster" loading="lazy" src="${it.image_url}">` : ''}<div class="title">${esc(it.name)}</div><div class="sub">${it.year || ''}</div>`;
       card.onclick = () => play(it.stream_url, it.name);

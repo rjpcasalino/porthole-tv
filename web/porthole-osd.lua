@@ -20,15 +20,15 @@ local buttons_live = {
 }
 
 local buttons_vod = {
-    { label = "<< 30s", action = "seek_back_30" },
-    { label = "< 10s",  action = "seek_back_10" },
-    { label = "Info",   action = "info" },
-    { label = "Rec",    action = "rec" },
-    { label = "CC",     action = "cc" },
-    { label = "Pause",  action = "pause" },
-    { label = "10s >",  action = "seek_fwd_10" },
-    { label = "30s >>", action = "seek_fwd_30" },
-    { label = "Guide",  action = "stop" },
+    { label = "-30s",  action = "seek_back_30" },
+    { label = "-10s",  action = "seek_back_10" },
+    { label = "Info",  action = "info" },
+    { label = "Rec",   action = "rec" },
+    { label = "CC",    action = "cc" },
+    { label = "Pause", action = "pause" },
+    { label = "+10s",  action = "seek_fwd_10" },
+    { label = "+30s",  action = "seek_fwd_30" },
+    { label = "Guide", action = "stop" },
 }
 
 local function is_live_stream()
@@ -167,9 +167,21 @@ local function poll_status()
     end
 end
 
+local function current_title()
+    local title = mp.get_property("title", "") or ""
+    if title == "" then
+        title = mp.get_property("media-title", "") or ""
+    end
+    return (title:gsub("^porthole%-tv:%s*", ""))
+end
+
+local function trunc(s, maxc)
+    if #s <= maxc then return s end
+    return s:sub(1, math.max(1, maxc - 3)) .. "..."
+end
+
 local function build_info_lines()
-    local title = mp.get_property("media-title", "") or ""
-    title = title:gsub("^porthole%-tv:%s*", "")
+    local title = current_title()
     local vcodec = mp.get_property("video-codec", "?") or "?"
     local vw = mp.get_property_number("width", 0) or 0
     local vh = mp.get_property_number("height", 0) or 0
@@ -186,12 +198,11 @@ local function build_info_lines()
     local cdur = mp.get_property_number("demuxer-cache-duration", 0) or 0
     local avsync = (mp.get_property_number("avsync", 0) or 0) * 1000
 
-    local src = is_ota_stream() and "OTA (nintendo)" or (is_live_stream() and "HLS Live" or "Jellyfin / Local")
+    local src = is_ota_stream() and "OTA" or (is_live_stream() and "HLS" or "VOD")
     local out = {
-        string.format("Playing: %s  [%s]", title, src),
-        string.format("Video: %s  %dx%d @ %.2f fps  |  %.2f Mbps  |  hwdec: %s  |  drops: %d", vcodec, vw, vh, fps, vbr, hwdec, drops),
-        string.format("Audio: %s  %dch  %.1f kHz  |  %.0f kbps", acodec, ach, arate, abr),
-        string.format("Buffer: %.1fs cache  |  A-V sync: %.0f ms", cdur, avsync),
+        string.format("[%s] %s", src, title),
+        string.format("Video: %s %dx%d %.2ffps • %.2fMbps • hw:%s • drops:%d", vcodec, vw, vh, fps, vbr, hwdec, drops),
+        string.format("Audio: %s %dch %.1fkHz • %.0fkbps  |  Cache: %.1fs  A-V: %.0fms", acodec, ach, arate, abr, cdur, avsync),
     }
     if tuner_line ~= "" then
         table.insert(out, tuner_line)
@@ -206,13 +217,16 @@ function render()
     ov.res_y = h
     local lines = {}
 
-    -- Top-left Power-User Details HUD
+    local right_reserve = (rec_active and rec_badge ~= "") and 286 or 16
+
+    -- Top-left Power-User Details HUD (or compact Now Playing title pill when overlay is visible)
     if show_info then
         local info = build_info_lines()
-        local box_w = math.min(w - 32, 760)
-        local line_h = 26
-        local box_h = #info * line_h + 18
         local bx, by = 16, 16
+        local box_w = math.max(320, w - bx - right_reserve)
+        local line_h = 22
+        local box_h = #info * line_h + 14
+        local maxc = math.floor((box_w - 22) / 8.2)
         local ass = assdraw.ass_new()
         ass:draw_start()
         ass:round_rect_cw(bx, by, bx + box_w, by + box_h, 10)
@@ -224,8 +238,32 @@ function render()
         for idx, txt in ipairs(info) do
             local color = (idx == 1) and "86EFAC" or "F4F4F5"
             table.insert(lines, string.format(
-                "{\\an7\\pos(%d,%d)\\fs19\\b%d\\c&H%s&\\bord1\\3c&H000000&}%s",
-                bx + 12, by + 9 + (idx - 1) * line_h, (idx == 1) and 1 or 0, color, txt
+                "{\\an7\\pos(%d,%d)\\clip(%d,%d,%d,%d)\\fs16\\b%d\\c&H%s&\\bord1\\3c&H000000&}%s",
+                bx + 10, by + 7 + (idx - 1) * line_h,
+                bx + 6, by + 4, bx + box_w - 6, by + box_h - 4,
+                (idx == 1) and 1 or 0, color, trunc(txt, maxc)
+            ))
+        end
+    elseif visible then
+        local title = current_title()
+        if title ~= "" then
+            local bx, by = 16, 16
+            local box_w = math.max(240, w - bx - right_reserve)
+            local box_h = 38
+            local maxc = math.floor((box_w - 24) / 9.5)
+            local ass = assdraw.ass_new()
+            ass:draw_start()
+            ass:round_rect_cw(bx, by, bx + box_w, by + box_h, 10)
+            ass:draw_stop()
+            table.insert(lines, string.format(
+                "{\\an7\\pos(0,0)\\p1\\1c&H181612&\\1a&H28&\\bord2\\3c&H52525B&}%s",
+                ass.text
+            ))
+            table.insert(lines, string.format(
+                "{\\an4\\pos(%d,%d)\\clip(%d,%d,%d,%d)\\fs18\\b1\\c&HFFFFFF&\\bord1\\3c&H000000&}%s",
+                bx + 12, by + math.floor(box_h / 2),
+                bx + 8, by + 4, bx + box_w - 8, by + box_h - 4,
+                trunc(title, maxc)
             ))
         end
     end
@@ -295,6 +333,7 @@ function render()
         end
 
         local btn_w = math.floor((w - margin * 2 - gap * (#btns - 1)) / #btns)
+        local btn_fs = math.max(14, math.min(20, math.floor(btn_w / 4.5)))
 
         for i, b in ipairs(btns) do
             local x0 = margin + (i - 1) * (btn_w + gap)
@@ -305,7 +344,7 @@ function render()
             if b.action == "cc" and cc_active() then bg = "367C2B" end
             local label = b.label
             if b.action == "pause" and paused then label = "Play" end
-            if b.action == "rec" and rec_active then label = "Stop Rec" end
+            if b.action == "rec" and rec_active then label = "■ Rec" end
             local ass = assdraw.ass_new()
             ass:draw_start()
             ass:round_rect_cw(x0, y0, x0 + btn_w, y0 + bar_h, 10)
@@ -315,8 +354,10 @@ function render()
                 bg, ass.text
             ))
             table.insert(lines, string.format(
-                "{\\an5\\pos(%d,%d)\\fs21\\b1\\c&HFFFFFF&\\bord0}%s",
-                x0 + math.floor(btn_w / 2), y0 + math.floor(bar_h / 2), label
+                "{\\an5\\pos(%d,%d)\\clip(%d,%d,%d,%d)\\fs%d\\b1\\c&HFFFFFF&\\bord0}%s",
+                x0 + math.floor(btn_w / 2), y0 + math.floor(bar_h / 2),
+                x0 + 4, y0 + 4, x0 + btn_w - 4, y0 + bar_h - 4,
+                btn_fs, label
             ))
         end
     end
