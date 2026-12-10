@@ -348,6 +348,32 @@ func main() {
 	})
 
 	mux.HandleFunc("/api/iptv", func(w http.ResponseWriter, r *http.Request) {
+		// Fast path: direct M3U playlist (skips Jellyfin PlaybackInfo / :34400 proxy latency)
+		if f, err := os.Open("/etc/porthole-tv/channels.m3u"); err == nil {
+			defer f.Close()
+			var out []MediaItem
+			scanner := bufio.NewScanner(f)
+			var cur *MediaItem
+			for scanner.Scan() {
+				line := strings.TrimSpace(scanner.Text())
+				if strings.HasPrefix(line, "#EXTINF:") {
+					it := MediaItem{Type: "LiveTv"}
+					if m := reTvgChno.FindStringSubmatch(line); len(m) > 1 {
+						it.ChannelNo = m[1]
+					}
+					if idx := strings.LastIndex(line, ","); idx != -1 {
+						it.Name = strings.TrimSpace(line[idx+1:])
+					}
+					cur = &it
+				} else if cur != nil && line != "" && !strings.HasPrefix(line, "#") {
+					cur.StreamURL = line
+					out = append(out, *cur)
+					cur = nil
+				}
+			}
+			writeJSON(w, out)
+			return
+		}
 		if cfg.JellyfinToken == "" {
 			writeJSON(w, []MediaItem{})
 			return
