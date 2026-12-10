@@ -104,8 +104,6 @@ func (p *Player) Play(streamURL, title string) error {
 		"--cache-pause-initial=yes",
 		"--cache-pause-wait=3",
 		"--demuxer-max-bytes=32M",
-		"--demuxer-lavf-probesize=1000000",
-		"--demuxer-lavf-analyzeduration=0.5",
 		"--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=2",
 		"--force-window=immediate",
 		"--keep-open=no",
