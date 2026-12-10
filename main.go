@@ -86,11 +86,13 @@ func (p *Player) Play(streamURL, title string) error {
 
 	_ = os.Remove(p.cfg.MpvSocket)
 	args := []string{
-		"--fs",
+		"--no-border",
+		"--osc=yes",
 		"--vo=gpu",
 		"--hwdec=auto-safe",
 		"--force-window=immediate",
 		"--keep-open=no",
+		"--user-agent=Mozilla/5.0",
 		"--title=porthole-tv: " + title,
 		"--input-ipc-server=" + p.cfg.MpvSocket,
 		streamURL,
