@@ -368,7 +368,7 @@ func main() {
 				ChannelNo: it.Number,
 				Type:      "LiveTv",
 				ImageURL:  "/api/img/" + it.ID,
-				StreamURL: fmt.Sprintf("%s/Videos/%s/stream?static=true&api_key=%s", cfg.JellyfinURL, it.ID, url.QueryEscape(cfg.JellyfinToken)),
+				StreamURL: "jellyfin-live://" + it.ID,
 			})
 		}
 		writeJSON(w, out)
@@ -497,7 +497,28 @@ func main() {
 			http.Error(w, "invalid body", 400)
 			return
 		}
-		if err := player.Play(body.URL, body.Title); err != nil {
+		playURL := body.URL
+		if strings.HasPrefix(playURL, "jellyfin-live://") {
+			itemID := strings.TrimPrefix(playURL, "jellyfin-live://")
+			reqBody := fmt.Sprintf(`{"UserId":%q,"AutoOpenLiveStream":true}`, cfg.JellyfinUserID)
+			req, err := http.NewRequest("POST", fmt.Sprintf("%s/Items/%s/PlaybackInfo", cfg.JellyfinURL, url.PathEscape(itemID)), strings.NewReader(reqBody))
+			if err == nil {
+				req.Header.Set("Authorization", fmt.Sprintf(`MediaBrowser Token="%s"`, cfg.JellyfinToken))
+				req.Header.Set("Content-Type", "application/json")
+				if resp, err := httpClient.Do(req); err == nil {
+					defer resp.Body.Close()
+					var pb struct {
+						MediaSources []struct {
+							Path string `json:"Path"`
+						} `json:"MediaSources"`
+					}
+					if json.NewDecoder(resp.Body).Decode(&pb) == nil && len(pb.MediaSources) > 0 && pb.MediaSources[0].Path != "" {
+						playURL = pb.MediaSources[0].Path
+					}
+				}
+			}
+		}
+		if err := player.Play(playURL, body.Title); err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}
