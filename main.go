@@ -550,6 +550,39 @@ func main() {
 					cur = nil
 				}
 			}
+			// Best-effort merge of Now Playing EPG from Jellyfin LiveTv/Channels
+			if cfg.JellyfinToken != "" {
+				var res struct {
+					Items []struct {
+						Name           string `json:"Name"`
+						Number         string `json:"Number"`
+						CurrentProgram struct {
+							Name string `json:"Name"`
+						} `json:"CurrentProgram"`
+					} `json:"Items"`
+				}
+				ep := "/LiveTv/Channels"
+				if cfg.JellyfinUserID != "" {
+					ep += "?UserId=" + url.QueryEscape(cfg.JellyfinUserID)
+				}
+				if jfGet(cfg, ep, &res) == nil {
+					byNo := map[string]string{}
+					byName := map[string]string{}
+					for _, it := range res.Items {
+						if it.CurrentProgram.Name != "" {
+							byNo[it.Number] = it.CurrentProgram.Name
+							byName[strings.ToLower(it.Name)] = it.CurrentProgram.Name
+						}
+					}
+					for i := range out {
+						if v := byNo[out[i].ChannelNo]; v != "" {
+							out[i].Subtitle = v
+						} else if v := byName[strings.ToLower(out[i].Name)]; v != "" {
+							out[i].Subtitle = v
+						}
+					}
+				}
+			}
 			writeJSON(w, out)
 			return
 		}
