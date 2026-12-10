@@ -11,6 +11,7 @@ local buttons_live = {
     { label = "CH -",   action = "prev" },
     { label = "CH +",   action = "next" },
     { label = "Signal", action = "signal" },
+    { label = "CC",     action = "cc" },
     { label = "Pause",  action = "pause" },
     { label = "Guide",  action = "stop" },
 }
@@ -18,11 +19,58 @@ local buttons_live = {
 local buttons_vod = {
     { label = "<< 30s", action = "seek_back_30" },
     { label = "< 10s",  action = "seek_back_10" },
+    { label = "CC",     action = "cc" },
     { label = "Pause",  action = "pause" },
     { label = "10s >",  action = "seek_fwd_10" },
     { label = "30s >>", action = "seek_fwd_30" },
     { label = "Guide",  action = "stop" },
 }
+
+local function cc_active()
+    local vis = mp.get_property_bool("sub-visibility", false)
+    local sid = mp.get_property("sid", "no")
+    return vis and sid ~= "no" and sid ~= "false" and sid ~= ""
+end
+
+local function toggle_cc()
+    if cc_active() then
+        mp.set_property_bool("sub-visibility", false)
+        mp.osd_message("CC / Subtitles: Off", 1.5)
+        return
+    end
+    local sid = mp.get_property("sid", "no")
+    if sid == "no" or sid == "false" or sid == "" then
+        local count = mp.get_property_number("track-list/count", 0) or 0
+        local first_sub = nil
+        local eng_sub = nil
+        for i = 0, count - 1 do
+            if mp.get_property(string.format("track-list/%d/type", i)) == "sub" then
+                local id = mp.get_property_number(string.format("track-list/%d/id", i), 1)
+                local lang = (mp.get_property(string.format("track-list/%d/lang", i), "") or ""):lower()
+                if not first_sub then first_sub = id end
+                if lang == "en" or lang == "eng" or lang == "english" then
+                    eng_sub = id
+                    break
+                end
+            end
+        end
+        local chosen = eng_sub or first_sub
+        if chosen then
+            mp.set_property("sid", tostring(chosen))
+        else
+            mp.set_property("sid", "auto")
+        end
+    end
+    mp.set_property_bool("sub-visibility", true)
+    local lang = mp.get_property("current-tracks/sub/lang", "") or ""
+    local title = mp.get_property("current-tracks/sub/title", "") or ""
+    local info = (lang ~= "" and lang) or title
+    if info ~= "" then
+        mp.osd_message("CC / Subtitles: On (" .. info .. ")", 1.5)
+    else
+        mp.osd_message("CC / Subtitles: On", 1.5)
+    end
+end
 
 local function is_live_stream()
     local path = mp.get_property("path", "") or ""
@@ -148,6 +196,7 @@ function render()
             local bg = "28241C"
             if b.action == "stop" then bg = "2626DC" end
             if b.action == "signal" and show_signal then bg = "367C2B" end
+            if b.action == "cc" and cc_active() then bg = "367C2B" end
             local label = b.label
             if b.action == "pause" and paused then label = "Play" end
             local ass = assdraw.ass_new()
@@ -219,6 +268,8 @@ mp.add_forced_key_binding("MBTN_LEFT", "porthole-touch", function()
                 elseif b.action == "signal" then
                     show_signal = not show_signal
                     if show_signal then fetch_signal() else render() end
+                elseif b.action == "cc" then
+                    toggle_cc()
                 elseif b.action == "pause" then
                     mp.command("cycle pause")
                 elseif b.action == "stop" then
@@ -242,6 +293,8 @@ mp.observe_property("osd-width", "number", render)
 mp.observe_property("osd-height", "number", render)
 mp.observe_property("duration", "number", render)
 mp.observe_property("pause", "bool", render)
+mp.observe_property("sub-visibility", "bool", render)
+mp.observe_property("sid", "string", render)
 mp.observe_property("time-pos", "number", function()
     if visible and not is_live_stream() then
         render()

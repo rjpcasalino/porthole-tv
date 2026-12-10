@@ -178,6 +178,8 @@ func (p *Player) Control(action string) error {
 		return p.sendIPCLocked(`{"command":["seek",15,"relative"]}`)
 	case "seek_back":
 		return p.sendIPCLocked(`{"command":["seek",-15,"relative"]}`)
+	case "cc":
+		return p.sendIPCLocked(`{"command":["cycle","sub-visibility"]}`)
 	default:
 		return fmt.Errorf("unknown action: %s", action)
 	}
