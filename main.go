@@ -91,6 +91,7 @@ func (p *Player) Play(streamURL, title string) error {
 		"--profile=fast",
 		"--vo=gpu",
 		"--hwdec=drm-copy,v4l2m2m-copy,auto-copy",
+		"--deinterlace=auto",
 		"--framedrop=vo",
 		"--cache=yes",
 		"--demuxer-max-bytes=32M",
