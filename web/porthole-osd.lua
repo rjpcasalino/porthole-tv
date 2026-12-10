@@ -48,6 +48,8 @@ function render()
     local w, h = mp.get_osd_size()
     if not w or w == 0 then return end
     local ov = mp.create_osd_overlay("ass-events")
+    ov.res_x = w
+    ov.res_y = h
     local lines = {}
 
     if show_signal and signal_text ~= "" then
