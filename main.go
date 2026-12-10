@@ -98,6 +98,7 @@ func (p *Player) Play(streamURL, title string) error {
 		"--profile=fast",
 		"--vo=gpu",
 		"--hwdec=drm-copy,v4l2m2m-copy,auto-copy",
+		"--hwdec-codecs=h264,hevc",
 		"--deinterlace=auto",
 		"--framedrop=vo",
 		"--cache=yes",
