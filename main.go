@@ -110,8 +110,11 @@ func (p *Player) Play(streamURL, title string) error {
 		"--user-agent=Mozilla/5.0",
 		"--title=porthole-tv: " + title,
 		"--input-ipc-server=" + p.cfg.MpvSocket,
-		streamURL,
 	}
+	if strings.Contains(streamURL, ":9981/") || strings.Contains(streamURL, ".m3u8") || strings.Contains(streamURL, ":34400/") {
+		args = append(args, "--loop-file=inf")
+	}
+	args = append(args, streamURL)
 	cmd := exec.Command(p.cfg.MpvBin, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
