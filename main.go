@@ -181,7 +181,7 @@ func loadConfig(path string) Config {
 		JellyfinURL:   "http://192.168.12.122:8096",
 		MpvBin:        "mpv",
 		MpvSocket:     "/tmp/porthole-tv-mpv.sock",
-		SwayWorkspace: "",
+		SwayWorkspace: "2",
 	}
 	if data, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(data, &cfg)
