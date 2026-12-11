@@ -370,6 +370,19 @@ func (p *Player) Status() map[string]any {
 
 var httpClient = &http.Client{Timeout: 8 * time.Second}
 
+func defaultRecordingsDir() string {
+	if v := strings.TrimSpace(os.Getenv("PORTHOLE_RECORDINGS_DIR")); v != "" {
+		return v
+	}
+	if st, err := os.Stat("/mnt/usb"); err == nil && st.IsDir() {
+		return "/mnt/usb/recordings"
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, "Videos", "porthole-tv")
+	}
+	return "/tmp/porthole-tv-recordings"
+}
+
 func loadConfig(path string) Config {
 	cfg := Config{
 		Listen:            "127.0.0.1:8097",
@@ -378,11 +391,14 @@ func loadConfig(path string) Config {
 		MpvBin:            "mpv",
 		MpvSocket:         "/tmp/porthole-tv-mpv.sock",
 		SwayWorkspace:     "2",
-		RecordingsDir:     "/mnt/usb/recordings",
+		RecordingsDir:     defaultRecordingsDir(),
 		BuffleheadRecDest: "bufflehead:/mnt/mybook/media/Recordings/",
 	}
 	if data, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(data, &cfg)
+	}
+	if v := os.Getenv("PORTHOLE_RECORDINGS_DIR"); v != "" {
+		cfg.RecordingsDir = v
 	}
 	if v := os.Getenv("PORTHOLE_TV_LISTEN"); v != "" {
 		cfg.Listen = v

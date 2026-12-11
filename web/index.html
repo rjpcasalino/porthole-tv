@@ -56,7 +56,7 @@
 <script>
 let currentTab = 'ota';
 let cache = {};
-let recMeta = { dir: localStorage.getItem('recDir') || '/mnt/usb/recordings', free_human: '', bufflehead_dest: 'bufflehead:/mnt/mybook/media/Recordings/' };
+let recMeta = { dir: localStorage.getItem('recDir') || '', free_human: '', bufflehead_dest: 'bufflehead:/mnt/mybook/media/Recordings/' };
 
 function fmtTime(sec) {
   sec = Math.max(0, Math.floor(sec || 0));
@@ -103,7 +103,7 @@ function render() {
     bar.innerHTML = `
       <span>Save to:</span>
       <input id="recDirInput" value="${esc(recMeta.dir)}" style="background:#09090b;color:#fff;border:1px solid #3f3f46;border-radius:6px;padding:6px 8px;min-width:220px">
-      <button class="ctrl" onclick="setRecDir('/mnt/usb/recordings')">Local USB</button>
+      <button class="ctrl" onclick="setRecDir('')">Default</button>
       <button class="ctrl" onclick="setRecDir(document.getElementById('recDirInput').value)">Apply</button>
       <span style="color:#86efac;margin-left:auto">${esc(recMeta.free_human)} free</span>
     `;
@@ -155,8 +155,8 @@ function render() {
 }
 
 function setRecDir(dir) {
-  recMeta.dir = (dir || '/mnt/usb/recordings').trim();
-  localStorage.setItem('recDir', recMeta.dir);
+  recMeta.dir = (dir || '').trim();
+  if (recMeta.dir) localStorage.setItem('recDir', recMeta.dir); else localStorage.removeItem('recDir');
   loadTab('recordings');
 }
 
