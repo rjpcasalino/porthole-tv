@@ -1,0 +1,12 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="porthole-tv — OTA & Internet TV for Touchscreen Linux & Pi" width="720">
+</p>
+
+# porthole-tv
+
+Touchscreen-friendly OTA Broadcast TV & Internet TV launcher and `mpv` controller for Linux laptops and Raspberry Pi kiosks.
+
+## Features
+- **Live OTA Broadcast TV** (via Tvheadend) and **Internet TV / IPTV** with Jellyfin EPG show-title merging
+- **Touchscreen-first UI** with live `mpv` OSD, VOD seek bar, CC/subtitles toggle, and Details HUD
+- **Lossless live stream recording** (`stream-record`) with 2 GB low-disk auto-stop, Recordings tab, and one-tap SCP archive to `bufflehead`
