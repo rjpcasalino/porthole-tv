@@ -10,3 +10,11 @@ Touchscreen-friendly OTA Broadcast TV & Internet TV launcher and `mpv` controlle
 - **Live OTA Broadcast TV** (via Tvheadend) and **Internet TV / IPTV** with Jellyfin EPG show-title merging
 - **Touchscreen-first UI** with live `mpv` OSD, VOD seek bar, CC/subtitles toggle, and Details HUD
 - **Lossless live stream recording** (`stream-record`) with 2 GB low-disk auto-stop, Recordings tab, and one-tap SCP archive to `bufflehead`
+
+## Screenshots
+
+### Internet TV — DroneTV Scenic Aerials
+![DroneTV Scenic Aerials on porthole-tv](assets/drone-tv.png)
+
+### Live OTA Broadcast TV — MeTV Toons (44.7)
+![MeTV Toons OTA broadcast on porthole-tv](assets/metv-toons.png)
