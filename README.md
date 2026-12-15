@@ -19,7 +19,13 @@ The `porthole` Raspberry Pi 4B 7" touchscreen kiosk itself is declaratively conf
 ### Internet TV — DroneTV Scenic Aerials
 ![DroneTV Scenic Aerials on porthole-tv](assets/drone-tv.png)
 
-### Live OTA Broadcast TV — MeTV Toons (44.7)
-![MeTV Toons OTA broadcast on porthole-tv](assets/metv-toons.png)
+### Internet TV — DW English
+![DW English Internet TV on porthole-tv](assets/dw-english.png)
 
+### Live OTA Broadcast TV — MeTV Toons (44.7)
 ![MeTV Toons OTA broadcast with live closed captions on porthole-tv](assets/metv-toons-2.png)
+
+![MeTV Toons OTA broadcast — Dr. Robotnik on porthole-tv](assets/metv-toons-robotnik.png)
+
+### Live OTA Broadcast TV — KING-HD (5.1 Seattle)
+![KING-HD 5.1 OTA broadcast on porthole-tv](assets/king-hd.png)
