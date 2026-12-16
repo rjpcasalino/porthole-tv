@@ -144,6 +144,8 @@ func (p *Player) Play(streamURL, title string) error {
 	}
 	args := []string{
 		"--no-border",
+		"--no-terminal",
+		"--msg-level=all=warn",
 		"--osc=no",
 		"--script=" + osdPath,
 		"--profile=fast",
