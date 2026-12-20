@@ -35,6 +35,7 @@ type Config struct {
 	JellyfinURL       string `json:"jellyfin_url"`
 	JellyfinToken     string `json:"jellyfin_token"`
 	JellyfinUserID    string `json:"jellyfin_user_id"`
+	ForeverToonsURL   string `json:"forever_toons_url"`
 	MpvBin            string `json:"mpv_bin"`
 	MpvSocket         string `json:"mpv_socket"`
 	SwayWorkspace     string `json:"sway_workspace"`
@@ -164,7 +165,7 @@ func (p *Player) Play(streamURL, title string) error {
 		"--title=porthole-tv: " + title,
 		"--input-ipc-server=" + p.cfg.MpvSocket,
 	}
-	if strings.Contains(streamURL, ":9981/") || strings.Contains(streamURL, ".m3u8") || strings.Contains(streamURL, ":34400/") {
+	if isLiveStreamURL(streamURL) {
 		args = append(args, "--loop-file=inf")
 	}
 	args = append(args, streamURL)
@@ -270,7 +271,7 @@ func (p *Player) StartRecord(dir string) (map[string]any, error) {
 		safe = safe[:48]
 	}
 	ext := ".mkv"
-	if strings.Contains(p.url, ":9981/") || strings.Contains(p.url, ".m3u8") || strings.Contains(p.url, ":34400/") {
+	if isLiveStreamURL(p.url) {
 		ext = ".ts"
 	}
 	fname := fmt.Sprintf("%s_%s%s", time.Now().Format("2006-01-02_15-04-05"), safe, ext)
@@ -371,6 +372,65 @@ func (p *Player) Status() map[string]any {
 }
 
 var httpClient = &http.Client{Timeout: 8 * time.Second}
+var fastHTTPClient = &http.Client{Timeout: 2 * time.Second}
+
+func isLiveStreamURL(u string) bool {
+	return strings.Contains(u, ":9981/") ||
+		strings.Contains(u, ".m3u8") ||
+		strings.Contains(u, ":34400/") ||
+		strings.Contains(u, ":8097/") ||
+		strings.Contains(u, "toons.home.arpa") ||
+		strings.HasSuffix(u, "/stream.ts")
+}
+
+func fetchForeverToons(baseURL string) *OTAChannel {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return nil
+	}
+	ch := &OTAChannel{
+		Number:    "99.1",
+		Name:      "Forever Toons",
+		TvgID:     "forever-toons.home.arpa",
+		StreamURL: base + "/stream.ts",
+		NowTitle:  "24/7 Classic Cartoons",
+	}
+	resp, err := fastHTTPClient.Get(base + "/api/status")
+	if err != nil {
+		return ch
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return ch
+	}
+	var st struct {
+		NowPlaying *struct {
+			Title     string `json:"title"`
+			Series    string `json:"series"`
+			Season    int    `json:"season"`
+			Episode   int    `json:"episode"`
+			Year      int    `json:"year"`
+			BlockName string `json:"block_name"`
+		} `json:"now_playing"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&st) == nil && st.NowPlaying != nil && st.NowPlaying.Title != "" {
+		np := st.NowPlaying
+		label := np.Title
+		if np.Season > 0 && np.Episode > 0 {
+			label = fmt.Sprintf("S%02dE%02d — %s", np.Season, np.Episode, np.Title)
+		}
+		if np.Series != "" {
+			if np.Year > 0 {
+				label = fmt.Sprintf("%s (%s, %d)", label, np.Series, np.Year)
+			} else {
+				label = fmt.Sprintf("%s (%s)", label, np.Series)
+			}
+		}
+		ch.NowTitle = label
+		ch.NowSubtitle = np.BlockName
+	}
+	return ch
+}
 
 func defaultRecordingsDir() string {
 	if v := strings.TrimSpace(os.Getenv("PORTHOLE_RECORDINGS_DIR")); v != "" {
@@ -390,6 +450,7 @@ func loadConfig(path string) Config {
 		Listen:            "127.0.0.1:8097",
 		TvheadendURL:      "http://192.168.12.92:9981",
 		JellyfinURL:       "http://192.168.12.122:8096",
+		ForeverToonsURL:   "https://toons.home.arpa",
 		MpvBin:            "mpv",
 		MpvSocket:         "/tmp/porthole-tv-mpv.sock",
 		SwayWorkspace:     "2",
@@ -398,6 +459,9 @@ func loadConfig(path string) Config {
 	}
 	if data, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(data, &cfg)
+	}
+	if v := os.Getenv("FOREVER_TOONS_URL"); v != "" {
+		cfg.ForeverToonsURL = v
 	}
 	if v := os.Getenv("PORTHOLE_RECORDINGS_DIR"); v != "" {
 		cfg.RecordingsDir = v
@@ -413,6 +477,7 @@ func loadConfig(path string) Config {
 	}
 	cfg.TvheadendURL = strings.TrimRight(cfg.TvheadendURL, "/")
 	cfg.JellyfinURL = strings.TrimRight(cfg.JellyfinURL, "/")
+	cfg.ForeverToonsURL = strings.TrimRight(cfg.ForeverToonsURL, "/")
 	return cfg
 }
 
@@ -541,6 +606,9 @@ func main() {
 			http.Error(w, err.Error(), 502)
 			return
 		}
+		if ft := fetchForeverToons(cfg.ForeverToonsURL); ft != nil {
+			ch = append(ch, *ft)
+		}
 		writeJSON(w, ch)
 	})
 
@@ -599,6 +667,29 @@ func main() {
 							out[i].Subtitle = v
 						}
 					}
+				}
+			}
+			// Always keep Forever Toons (99.1) live-updated and pinned at the top
+			if ft := fetchForeverToons(cfg.ForeverToonsURL); ft != nil {
+				ftItem := MediaItem{
+					ID:        "forever-toons",
+					Name:      ft.Name,
+					Subtitle:  ft.NowTitle,
+					ChannelNo: ft.Number,
+					Type:      "LiveTv",
+					StreamURL: ft.StreamURL,
+				}
+				found := false
+				for i := range out {
+					if out[i].ChannelNo == ft.Number || strings.Contains(strings.ToLower(out[i].Name), "forever toons") {
+						out[i].Subtitle = ft.NowTitle
+						out[i].StreamURL = ft.StreamURL
+						found = true
+						break
+					}
+				}
+				if !found {
+					out = append([]MediaItem{ftItem}, out...)
 				}
 			}
 			writeJSON(w, out)
